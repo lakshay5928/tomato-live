@@ -32,8 +32,11 @@ async function runOne() {
 
     // one query for free riders, so full riders cost nothing while orders wait
     const free = new Set((await q('SELECT id FROM users WHERE id = ANY($1::uuid[]) AND load<capacity', [near])).map(x => x.id));
-    for (const rider of near.filter(x => free.has(x))) {
-      if (!(await redis.exists(`alive:${rider}`))) { await redis.zrem('riders', rider); continue; } // silent 60s = offline
+    // one MGET for all liveness keys instead of one Redis call per rider
+    const alive = near.length ? await redis.mget(near.map(x => `alive:${x}`)) : [];
+    const dead = near.filter((_, i) => !alive[i]);
+    if (dead.length) await redis.zrem('riders', ...dead); // silent 60s = offline
+    for (const rider of near.filter((x, i) => alive[i] && free.has(x))) {
       if (tried.has(rider)) continue;
       // atomic capacity reservation; SKIP LOCKED avoids waiting on busy riders
       const got = await q(`UPDATE users SET load=load+1 WHERE id=(SELECT id FROM users
