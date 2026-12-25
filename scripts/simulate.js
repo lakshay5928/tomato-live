@@ -38,10 +38,13 @@ const pay = (order_id, secret = SECRET, evt = crypto.randomUUID()) => {
 };
 const begin = Date.now(), SPREAD = +(process.env.SPREAD || 0) * 1000; // seconds over which orders arrive
 let delivered = 0;
+const mine = new Set(); // this run's orders; older waiting orders are served too, but not counted
+const assigned = () => [...won.keys()].filter(id => mine.has(id)).length;
 const creating = Promise.all(Array.from({ length: N }, async (_, i) => {
   await sleep(SPREAD * i / N);
   const make = () => api('/api/orders', { token: cust.token, body: { restaurant_id: rest.id, total: 250 }, headers: { 'idempotency-key': `k${i}` } });
   const o = await make();
+  mine.add(o.id);
   assert.equal((await make()).id, o.id);
   if (i === 0) {
     assert.equal((await pay(o.id, 'wrong')).status, 401);
@@ -53,7 +56,7 @@ const creating = Promise.all(Array.from({ length: N }, async (_, i) => {
 }));
 let failed; creating.catch(e => { failed = e; });
 const won = new Map(), active = {}, target = N;
-while (won.size < target && Date.now() - begin < 600000) {
+while (assigned() < target && Date.now() - begin < 600000) {
   if (failed) throw failed;
   await Promise.all(a.riders.map(async r => {
     for (const f of (await api(`/api/riders/${r.id}/offers`, { token: r.token })).offers) {
@@ -71,18 +74,18 @@ while (won.size < target && Date.now() - begin < 600000) {
           const res = await api(`/api/orders/${f.order_id}/status`, { token: r.token, body: { status } });
           assert.equal(res.status, 200, `${status} failed`);
         }
-        delivered++;
+        if (mine.has(f.order_id)) delivered++;
       }, 5000);
     }
   }));
   await sleep(2000);
 }
 const orders = await creating;
-while (delivered < won.size && Date.now() - begin < 600000) await sleep(500);
+while (delivered < assigned() && Date.now() - begin < 600000) await sleep(500);
 clearInterval(moving);
 const s = await api('/api/support/ask', { token: cust.token, body: { order_id: orders.find(id => !won.has(id)) ?? orders[0], question: 'where is my order?' } });
 assert.ok(s.answer);
-assert.equal(won.size, target);
+assert.equal(assigned(), target, 'not all orders of this run were assigned');
 assert.equal(delivered, target);
-console.log(`PASS assigned ${won.size}/${target}, delivered ${delivered}, end to end ${(Date.now() - begin) / 1000}s`);
+console.log(`PASS assigned ${assigned()}/${target}, older orders also served ${won.size - assigned()}, delivered ${delivered}, end to end ${(Date.now() - begin) / 1000}s`);
 process.exit(0);
