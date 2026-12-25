@@ -9,7 +9,13 @@ flowchart LR
   API -- SSE --> C
 ```
 ## Data model
-users, orders, offers, jobs (queue), webhook_events.
+- users(id, role, email, password, lat, lng, capacity, load)
+- orders(id, customer_id, restaurant_id, rider_id, status, total, paid, idem_key unique per customer, req_hash)
+- offers(id, order_id, rider_id, status, expires_at), one pending or accepted offer per order
+- jobs(order_id, run_at): the dispatch queue
+- webhook_events(id): replay protection
+- Redis: GEO set `riders`, `alive:<id>` keys with 60s TTL, rate limit counters
+
 ## Double assignment
 Order row lock, partial unique index (one live offer per order), atomic capacity update, expiry checked on accept.
 ## Trade-offs
