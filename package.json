@@ -1,0 +1,2 @@
+{"name":"tomato-live","type":"module","scripts":{"start":"node src/server.js","test":"node --test test/*.test.js","simulate":"node scripts/simulate.js"},
+"dependencies":{"express":"^5.1.0","pg":"^8.13.0","ioredis":"^5.4.0","jsonwebtoken":"^9.0.2","bcryptjs":"^2.4.3"}}
