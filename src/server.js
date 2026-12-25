@@ -184,7 +184,19 @@ app.use((e, _req, res, _next) => {
   res.status(status).json({ error: { code, message: status === 500 ? 'Something went wrong' : e.message } });
 });
 
-await pool.query(fs.readFileSync(new URL('./schema.sql', import.meta.url), 'utf8'));
+// Schema changes lock tables, so run them only when needed: during a deploy the old instance is still working
+async function migrate() {
+  const ready = await q(`SELECT 1 FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='orders' AND column_name='req_hash'`);
+  if (ready.length && (await q(`SELECT to_regclass('webhook_events') AS t`))[0].t) return;
+  for (let attempt = 1; ; attempt++) {
+    try { return await pool.query(fs.readFileSync(new URL('./schema.sql', import.meta.url), 'utf8')); }
+    catch (e) {
+      if (e.code !== '40P01' || attempt === 5) throw e; // 40P01 = deadlock
+      await new Promise(r => setTimeout(r, 1000 * attempt));
+    }
+  }
+}
+await migrate();
 const { ADMIN_EMAIL, ADMIN_PASSWORD } = process.env;
 if (ADMIN_EMAIL && ADMIN_PASSWORD) await q(`INSERT INTO users(role,email,password) VALUES('admin',$1,$2) ON CONFLICT DO NOTHING`, [ADMIN_EMAIL, await bcrypt.hash(ADMIN_PASSWORD, 10)]);
 startWorkers();
