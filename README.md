@@ -1,64 +1,69 @@
-# Architecture
-One deployable Node service with separate modules.
+# Tomato Live
+Order dispatch and live tracking backend for a food delivery service.
 
-## Diagram
-```mermaid
-flowchart LR
-  C[Customer] -->|orders, SSE| API
-  R[Restaurant] -->|status| API
-  D[Rider] -->|pings, accept| API
-  P[Payment mock] -->|signed webhook| API
-  API[Express API] --> PG[(Postgres)]
-  API -->|GEOADD| RD[(Redis)]
-  W[Dispatch workers] -->|claim jobs| PG
-  W -->|nearby riders| RD
-  API --> LLM[Groq]
+Node, Express, Postgres (Neon), Redis GEO (Upstash), SSE, Groq, hosted on Render.
+
+| | |
+|---|---|
+| Live API | https://tomato-live-ezpy.onrender.com |
+| API docs | https://tomato-live-ezpy.onrender.com/docs |
+| Demo (full order flow) | https://tomato-live-ezpy.onrender.com/demo |
+| Ops dashboard (admin) | https://tomato-live-ezpy.onrender.com/dashboard |
+
+Free instance: the first request after an idle period can take about a minute.
+
+## Setup
+Needs Node 20.11+, Postgres and Redis.
 ```
-
-## Modules (`src/`)
-server (routes), dispatch (workers), ops (surge, overview, copilot), support (M7), eta, limit, db, docs.
-
-## Data model
-```mermaid
-erDiagram
-  USERS ||--o{ ORDERS : places
-  ORDERS ||--o{ OFFERS : has
-  USERS ||--o{ OFFERS : receives
-  ORDERS ||--o| JOBS : queued
-  ORDERS ||--o{ DISPATCH_LOG : explains
+npm install
+cp .env.example .env    # fill in the values (Windows: copy)
+node --env-file=.env src/server.js
 ```
-- users(id, role, email, password hash, lat, lng, capacity, load)
-- orders(id, customer_id, restaurant_id, rider_id, status, total, paid, idem_key, req_hash, lat, lng)
-- offers(id, order_id, rider_id, status, expires_at)
-- jobs(order_id, run_at): the dispatch queue
-- webhook_events(id): replay protection
-- dispatch_log(order_id, at, data): why a rider was chosen
-- Redis: GEO set `riders`, `alive:<id>` (60s TTL), rate limit counters
+Tables are created on first start.
 
-## Order states
-PLACED → ACCEPTED → READY → PICKED_UP → DELIVERED. Cancel: customer or restaurant from PLACED or ACCEPTED, admin also from READY. ACCEPTED needs a verified payment.
+## Environment (`.env.example`)
+| Variable | Use |
+|---|---|
+| DATABASE_URL, REDIS_URL | Postgres and Redis |
+| JWT_SECRET | signs login tokens |
+| WEBHOOK_SECRET | payment signature (`whsec_aiopen_r2_test` for evaluation) |
+| EVAL_ENABLED | `true` enables `POST /api/eval/actors` |
+| ADMIN_EMAIL, ADMIN_PASSWORD | admin account created on start |
+| GROQ_API_KEY | optional, without it support answers use a template |
 
-## Dispatch
-1. READY inserts a job in the same transaction, so a crash cannot lose it.
-2. A worker claims a due job with `FOR UPDATE SKIP LOCKED`.
-3. It finds riders within 5 km (8 km in surge), skips offline, full and recently offered ones.
-4. It reserves capacity and creates a 30s offer. Expiry releases it and tries the next rider.
-5. Batching: prefers a rider collecting from the same restaurant with a drop within 2 km, at most 1 km farther than the nearest.
-6. If an accepted rider goes silent before pickup, the order is taken back and redispatched.
+## Test logins (`POST /api/auth/login`)
+Password for all: `Demo@12345`
+- demo.customer@example.com
+- demo.restaurant@example.com
+- demo.rider@example.com
 
-## No double assignment
-- Order row lock, same lock order in every path
-- Partial unique index: one pending or accepted offer per order
-- Atomic `load < capacity` update plus a CHECK constraint
-- Accept checks `status='pending'` and expiry
+## Order flow
+1. `POST /api/orders` with `Idempotency-Key`; body `{restaurant_id, total, drop:{lat,lng}}`
+2. `POST /api/payments/webhook` (signed)
+3. Restaurant: `POST /api/orders/:id/status` ACCEPTED, then READY
+4. Rider: location pings, `GET .../offers`, `POST .../offers/:offerId/accept` within 30s
+5. Rider: PICKED_UP, then DELIVERED
 
-## Trade-offs
-| Choice | Gain | Cost / next step |
-|---|---|---|
-| Postgres queue, not a broker | job commits with the status change | lower throughput; dedicated broker |
-| SSE polling every 2s | simple, survives reconnects | load grows with viewers; Redis pub/sub |
-| Straight-line ETA at 20 km/h | no paid maps | ignores roads and traffic |
-| Single GEO key | simple | shard by city zone |
-| Token in SSE query string | works with browser EventSource | can appear in logs; short-lived stream token |
-| Rule-based batching and surge | easy to explain and test | no route optimisation |
-| Free hosting | no cost | cold starts, small CPU, usage quotas |
+## Live tracking
+`GET /api/orders/:id/track` (SSE), customer token in `Authorization: Bearer` or `?token=`. Every 2s: `{order_id, status, rider, eta_seconds}`.
+
+## Feature status
+- M1 auth and roles, one error format: done
+- M2 state machine and idempotent creation: done
+- M3 Redis GEO locations, offline after 60s: done
+- M4 queued dispatch, 30s offers, no double assignment, capacity limit: done
+- M5 SSE tracking with ETA: done (straight-line estimate)
+- M6 signed, replay-safe payment webhook: done
+- M7 support with `get_order_status` tool call, delay reasons for ops: done
+- G1 integration tests, G2 simulator: done
+- Bonus: rate limiting (register, login, support, ops ask), batching, surge-aware radius
+- Extras: offline rider recovery, dispatch explanation, ops copilot, dashboard, demo
+
+## Tests
+- `node --env-file=.env --test test/race.test.js` (server running, EVAL_ENABLED=true): late accept, cancel frees capacity, idempotency conflict, tracking stream, offline rider recovery.
+- `node scripts/simulate.js` with `BASE`, `ORDERS`, `RIDERS`, `SPREAD`: checks one rider per order, capacity, delivery of every order.
+- Live run on an earlier build: 300 orders over 100s, 100 riders, all delivered in about 109s.
+
+## AI usage log
+- Claude: wrote the code (schema, API, dispatch, support, ops, pages, simulator, tests, docs) and helped debug.
+- Me: deployment (GitHub, Render, Neon, Upstash, Groq), local and live testing, reporting failures.
