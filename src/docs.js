@@ -9,7 +9,8 @@ const routes = [
   ['post', '/api/riders/{id}/location', point], ['get', '/api/riders/{id}/offers'],
   ['post', '/api/riders/{id}/offers/{offerId}/accept'],
   ['post', '/api/payments/webhook', { id, type: id, data: { type: 'object' } }, ['X-Signature']],
-  ['get', '/api/ops/delays'],
+  ['get', '/api/ops/delays'], ['get', '/api/ops/overview'], ['get', '/api/ops/surge'],
+  ['get', '/api/ops/orders/{id}/explanation'], ['post', '/api/ops/ask', { question: id }],
   ['post', '/api/support/ask', { order_id: id, question: id }]
 ];
 const paths = {};

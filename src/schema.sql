@@ -19,3 +19,4 @@ CREATE UNIQUE INDEX IF NOT EXISTS one_live_offer ON offers(order_id) WHERE statu
 CREATE TABLE IF NOT EXISTS jobs(order_id uuid PRIMARY KEY REFERENCES orders, run_at timestamptz NOT NULL DEFAULT now());
 CREATE TABLE IF NOT EXISTS webhook_events(id text PRIMARY KEY);
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS req_hash text;
+CREATE TABLE IF NOT EXISTS dispatch_log(id bigserial PRIMARY KEY, order_id uuid NOT NULL, at timestamptz DEFAULT now(), data jsonb NOT NULL);

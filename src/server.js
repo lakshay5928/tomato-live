@@ -9,6 +9,7 @@ import { ask } from './support.js';
 import { spec, page } from './docs.js';
 import { track } from './eta.js';
 import { limit } from './limit.js';
+import { overview, copilot, surge } from './ops.js';
 import { delayReason } from './support.js';
 
 const { JWT_SECRET, WEBHOOK_SECRET } = process.env;
@@ -172,6 +173,16 @@ app.get('/api/ops/delays', auth('admin'), async (_req, res) => {
   for (const d of delayed) counts[d.delay_reason] = (counts[d.delay_reason] || 0) + 1;
   res.json({ counts, orders: delayed });
 });
+app.get('/api/ops/overview', auth('admin'), async (_req, res) => res.json(await overview()));
+app.get('/api/ops/surge', auth('admin'), async (_req, res) => res.json(await surge()));
+app.get('/api/ops/orders/:id/explanation', auth('admin'), async (req, res) =>
+  res.json({ decisions: await q('SELECT at, data FROM dispatch_log WHERE order_id=$1 ORDER BY id', [req.params.id]) }));
+app.post('/api/ops/ask', auth('admin'), limit('ops', 10), async (req, res) => {
+  const { question } = req.body ?? {};
+  if (typeof question !== 'string' || !question || question.length > 500) fail(400, 'VALIDATION', 'question required (max 500)');
+  res.json(await copilot(question));
+});
+app.use(express.static(import.meta.dirname + '/../public', { extensions: ['html'] }));
 app.get('/health', (_req, res) => res.json({ ok: true })); // no DB call
 app.get('/openapi.json', (_req, res) => res.json(spec));
 app.get('/docs', (_req, res) => res.type('html').send(page));
@@ -187,7 +198,7 @@ app.use((e, _req, res, _next) => {
 // Schema changes lock tables, so run them only when needed: during a deploy the old instance is still working
 async function migrate() {
   const ready = await q(`SELECT 1 FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='orders' AND column_name='req_hash'`);
-  if (ready.length && (await q(`SELECT to_regclass('webhook_events') AS t`))[0].t) return;
+  if (ready.length && (await q(`SELECT to_regclass('dispatch_log') AS t`))[0].t) return;
   for (let attempt = 1; ; attempt++) {
     try { return await pool.query(fs.readFileSync(new URL('./schema.sql', import.meta.url), 'utf8')); }
     catch (e) {

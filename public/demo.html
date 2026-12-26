@@ -1,0 +1,42 @@
+<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Tomato Live Demo</title>
+<style>body{font-family:system-ui;max-width:700px;margin:auto;padding:16px}button{padding:10px 16px}pre{background:#8882;padding:12px;white-space:pre-wrap}</style>
+<h1>Tomato Live: delivery demo</h1><p>Runs a real order through the API, from payment to delivery.</p>
+<button id="go">Run demo</button><pre id="log"></pre>
+<script>
+const log = t => document.getElementById('log').textContent += t + '\n';
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const api = async (path, token, body, headers = {}) => {
+  const r = await fetch(path, { method: body === undefined ? 'GET' : 'POST', body: typeof body === 'string' ? body : body && JSON.stringify(body),
+    headers: { 'content-type': 'application/json', authorization: 'Bearer ' + token, ...headers } });
+  const j = await r.json();
+  if (!r.ok) throw new Error(j.error.message);
+  return j;
+};
+document.getElementById('go').onclick = async e => {
+  e.target.disabled = true; document.getElementById('log').textContent = ''; let stream;
+  try {
+    const near = { lat: -40 + Math.random() * 5, lng: 100 + Math.random() * 5 }; // isolated from test traffic
+    const a = await api('/api/eval/actors', '', { riders: 1, restaurants: 1, customers: 1, near });
+    const rider = a.riders[0], rest = a.restaurants[0], cust = a.customers[0];
+    const move = i => api('/api/riders/' + rider.id + '/location', rider.token, { lat: near.lat + 0.02 - i * 0.004, lng: near.lng });
+    await move(0);
+    const o = await api('/api/orders', cust.token, { restaurant_id: rest.id, total: 250 }, { 'idempotency-key': crypto.randomUUID() });
+    stream = new EventSource('/api/orders/' + o.id + '/track?token=' + cust.token);
+    stream.onmessage = m => { const d = JSON.parse(m.data); log('live: ' + d.status + (d.eta_seconds === null ? '' : ', ETA ' + d.eta_seconds + 's')); };
+    const raw = JSON.stringify({ id: crypto.randomUUID(), type: 'payment.succeeded', data: { order_id: o.id, amount: 250 } }), t = Math.floor(Date.now() / 1000);
+    const enc = new TextEncoder(), key = await crypto.subtle.importKey('raw', enc.encode('whsec_aiopen_r2_test'), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+    const sig = [...new Uint8Array(await crypto.subtle.sign('HMAC', key, enc.encode(t + '.' + raw)))].map(b => b.toString(16).padStart(2, '0')).join('');
+    await api('/api/payments/webhook', '', raw, { 'x-signature': 't=' + t + ',v1=' + sig }); log('payment verified');
+    const set = (who, status) => api('/api/orders/' + o.id + '/status', who.token, { status });
+    await set(rest, 'ACCEPTED'); await set(rest, 'READY');
+    let offer;
+    for (let i = 0; i < 30 && !offer; i++) { await sleep(500); offer = (await api('/api/riders/' + rider.id + '/offers', rider.token)).offers[0]; }
+    if (!offer) throw new Error('no offer received');
+    await api('/api/riders/' + rider.id + '/offers/' + offer.offer_id + '/accept', rider.token, {}); log('rider accepted');
+    for (let i = 1; i <= 5; i++) { await move(i); await sleep(2500); }
+    await set(rider, 'PICKED_UP'); await sleep(2500); await set(rider, 'DELIVERED'); await sleep(2500);
+    log('done, order ' + o.id);
+  } catch (err) { log('error: ' + err.message); }
+  stream?.close(); e.target.disabled = false;
+};
+</script>
